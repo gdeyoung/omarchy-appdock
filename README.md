@@ -100,7 +100,7 @@ Hyprland 0.56 has no native minimize. AppDock implements the community pattern:
 
 | Repo file | Installs to |
 |---|---|
-| `DockWidget.qml` + `Probe.js` + `manifest.json` | `~/.config/omarchy/plugins/gdeyoung.appdock/` |
+| `DockWidget.qml` + `MenuOverlay.qml` + `MenuOwner.js` + `Probe.js` + `manifest.json` | `~/.config/omarchy/plugins/gdeyoung.appdock/` |
 | `bin/appdock-minimize` | `~/.local/bin/omarchy-minimize-window.sh` |
 | `bin/appdock-restore` | `~/.local/bin/omarchy-restore-window.sh` |
 | `hypr/appdock.lua` | `~/.config/hypr/appdock.lua` |
@@ -148,6 +148,11 @@ Backups made by the installer (`*.bak.<timestamp>`) can be restored over the liv
   reads (5–6 ms measured), 10 s for the minimize click — fire-and-forget, so
   nothing retries it, and its script ends with a grim thumbnail that scales
   with the window (0.5 s at 1080p; ~0.6 s for the whole script).
+- `install.sh` now copies `MenuOverlay.qml` and `MenuOwner.js`, which
+  `DockWidget.qml` has imported since the v0.3.0 right-click menu, into the
+  plugin directory. The manual installer had left the two files out, so a
+  `DockWidget.qml` installed by it could not load (`omarchy plugin add` was
+  unaffected — it installs the whole repository).
 
 ## License
 

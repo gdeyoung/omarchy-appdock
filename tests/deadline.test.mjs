@@ -476,9 +476,11 @@ test("v0.3.1: manifest bumped, the README says what changed, and install.sh ship
   const readme = readFileSync(path.join(root, "README.md"), "utf8");
   assert.match(readme, /v0\.3\.1/);
   assert.match(readme, /deadline/);
-  // The JS library DockWidget.qml imports has to reach the plugin directory
-  // through the manual installer too, or the widget cannot load.
+  // Every file DockWidget.qml pulls in beside itself has to reach the plugin
+  // directory through the manual installer too, or the widget cannot load
+  // (MenuOverlay.qml and MenuOwner.js are imported since the v0.3.0 menu).
   const install = readFileSync(path.join(root, "install.sh"), "utf8");
-  assert.match(install, /install -m 644 "\$repo_dir\/Probe\.js"\s+"\$home_dir\/\.config\/omarchy\/plugins\/gdeyoung\.appdock\/Probe\.js"/,
-    "install.sh does not install Probe.js into the plugin directory");
+  for (const file of ["Probe.js", "MenuOverlay.qml", "MenuOwner.js"])
+    assert.match(install, new RegExp(`install -m 644 "\\$repo_dir/${file.replace(".", "\\.")}"\\s+"\\$home_dir/\\.config/omarchy/plugins/gdeyoung\\.appdock/${file.replace(".", "\\.")}"`),
+      `install.sh does not install ${file} into the plugin directory`);
 });
