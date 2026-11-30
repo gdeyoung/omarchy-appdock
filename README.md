@@ -45,23 +45,25 @@ Install all three and Omarchy behaves like a conventional desktop when you reach
 Install a **pinned release** (recommended — you get an immutable snapshot and can review every file before anything runs):
 
 ```bash
-curl -fsSL https://github.com/gdeyoung/omarchy-appdock/archive/refs/tags/v0.2.3.tar.gz | tar xz -C /tmp
-less /tmp/omarchy-appdock-0.2.3/install.sh   # review before running — it's your machine
-/tmp/omarchy-appdock-0.2.3/install.sh
+curl -fsSL https://github.com/gdeyoung/omarchy-appdock/archive/refs/tags/v0.3.1.tar.gz | tar xz -C /tmp
+less /tmp/omarchy-appdock-0.3.1/install.sh   # review before running — it's your machine
+/tmp/omarchy-appdock-0.3.1/install.sh
 omarchy restart shell
 ```
 
 Or from a pinned tag with git:
 
 ```bash
-git clone --depth 1 --branch v0.2.3 https://github.com/gdeyoung/omarchy-appdock.git
+git clone --depth 1 --branch v0.3.1 https://github.com/gdeyoung/omarchy-appdock.git
 cd omarchy-appdock
 ./install.sh
 omarchy restart shell
 ```
 
+Or from the plugin marketplace (plugins.omarchy.org), which clones the whole repository into the plugin directory: every file the dock itself runs ships inside the repository — the minimize script under `bin/` — so the dock needs no installer. `install.sh` adds what the widget cannot carry: the titlebar buttons and the Super+Minus / Super+0 keybindings.
+
 The installer:
-1. Copies the dock widget to `~/.config/omarchy/plugins/gdeyoung.appdock/`
+1. Copies the dock widget (with `MenuOverlay.qml`, `MenuOwner.js`, `Probe.js` and `bin/appdock-minimize`) to `~/.config/omarchy/plugins/gdeyoung.appdock/`
 2. Installs `omarchy-minimize-window.sh` / `omarchy-restore-window.sh` to `~/.local/bin/`
 3. Installs `~/.config/hypr/appdock.lua` (titlebars + buttons) and adds `require("hypr.appdock")` to your hyprland config
 4. Enables the widget and places it after the workspace numbers
@@ -101,7 +103,7 @@ Hyprland 0.56 has no native minimize. AppDock implements the community pattern:
 | Repo file | Installs to |
 |---|---|
 | `DockWidget.qml` + `MenuOverlay.qml` + `MenuOwner.js` + `Probe.js` + `manifest.json` | `~/.config/omarchy/plugins/gdeyoung.appdock/` |
-| `bin/appdock-minimize` | `~/.local/bin/omarchy-minimize-window.sh` |
+| `bin/appdock-minimize` | `~/.config/omarchy/plugins/gdeyoung.appdock/bin/appdock-minimize` (the path the widget runs — the same relative path the repository ships, so a marketplace install needs no installer) and `~/.local/bin/omarchy-minimize-window.sh` |
 | `bin/appdock-restore` | `~/.local/bin/omarchy-restore-window.sh` |
 | `hypr/appdock.lua` | `~/.config/hypr/appdock.lua` |
 | `docs/build-hyprbars.md` | (reference only) |
@@ -148,6 +150,12 @@ Backups made by the installer (`*.bak.<timestamp>`) can be restored over the liv
   reads (5–6 ms measured), 10 s for the minimize click — fire-and-forget, so
   nothing retries it, and its script ends with a grim thumbnail that scales
   with the window (0.5 s at 1080p; ~0.6 s for the whole script).
+- Fixed the minimize click on marketplace installs. The widget resolved its
+  companion script as `omarchy-minimize-window.sh` beside itself — a name only
+  `install.sh` ever created; the repository never shipped it — so on an
+  `omarchy plugin add` install the click ran a file that did not exist (exit
+  127) and the window never moved. The widget now resolves `bin/appdock-minimize`,
+  the path the repository ships, and `install.sh` plants it at that same path.
 - `install.sh` now copies `MenuOverlay.qml` and `MenuOwner.js`, which
   `DockWidget.qml` has imported since the v0.3.0 right-click menu, into the
   plugin directory. The manual installer had left the two files out, so a

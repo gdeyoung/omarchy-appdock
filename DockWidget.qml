@@ -288,16 +288,19 @@ BarWidget {
       ? String(toplevel.lastIpcObject.address || "") : ""
   }
 
-  // Minimize: use the companion script when possible (it writes the sidecar
-  // the restore picker reads); fall back to a direct dispatch. The script is
-  // resolved relative to this widget's own plugin directory — never a
+  // Minimize: the companion script (it writes the sidecar the restore picker
+  // reads), resolved relative to this widget's own plugin directory — never a
   // hardcoded absolute home path (multi-user safe; same pattern the
-  // marketplace accepted for gdeyoung.sysmon).
+  // marketplace accepted for gdeyoung.sysmon). `omarchy plugin add` installs
+  // the repository as the plugin directory, so the path is the one the
+  // repository ships: bin/appdock-minimize. (Through v0.3.0 the widget asked
+  // for omarchy-minimize-window.sh, a name only install.sh ever created — on
+  // a marketplace install the click ran a file that did not exist.)
   function minimizeWindow(toplevel) {
     var addr = root.addressOf(toplevel)
     if (addr === "") return
     minimizeProcess.command = Probe.script(Probe.DEADLINE_MS.minimize,
-      Qt.resolvedUrl("omarchy-minimize-window.sh").toString().replace("file://", ""),
+      Qt.resolvedUrl("bin/appdock-minimize").toString().replace("file://", ""),
       [addr])
     minimizeProcess.running = true
   }

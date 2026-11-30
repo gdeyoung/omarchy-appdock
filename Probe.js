@@ -10,7 +10,7 @@
 //
 //   timeout -k 1 <deadline> hyprctl cursorpos
 //   timeout -k 1 <deadline> bash -c '<readlink batch>'
-//   timeout -k 1 <deadline> /bin/bash omarchy-minimize-window.sh <address>
+//   timeout -k 1 <deadline> /bin/bash bin/appdock-minimize <address>
 //
 // timeout puts itself and the command in one process group; at the deadline the
 // whole group gets SIGTERM, a second later SIGKILL — a stalled helper takes
@@ -32,7 +32,7 @@ var KILL_AFTER_S = 1
 var DEADLINE_MS = {
   cursor: 2000,     // hyprctl cursorpos — the right-click menu read
   exe: 2000,        // bash -c readlink batch — the PID→exe icon fallback
-  minimize: 10000   // omarchy-minimize-window.sh — the minimize click (fire-and-forget)
+  minimize: 10000   // bin/appdock-minimize — the minimize click (fire-and-forget)
 }
 
 // [timeout, -k, 1, <seconds>, argv…]. The deadline rounds UP to whole seconds.

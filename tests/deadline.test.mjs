@@ -22,7 +22,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import vm from "node:vm";
@@ -399,7 +399,7 @@ test("the Process commands are built through Probe: cursor read, exe batch, mini
   // minimizeWindow: the script under /bin/bash, the address as its argument
   w.minimizeWindow({ lastIpcObject: { address: "0xabc" } });
   assert.equal(w.minimizeProcess.running, true);
-  assert.deepEqual(argv(w.minimizeProcess.command), argv(Probe.script(Probe.DEADLINE_MS.minimize, "/p/omarchy-minimize-window.sh", ["0xabc"])));
+  assert.deepEqual(argv(w.minimizeProcess.command), argv(Probe.script(Probe.DEADLINE_MS.minimize, "/p/bin/appdock-minimize", ["0xabc"])));
   // the declarative command, for the record
   assert.match(widgetQml, /command: Probe\.wrap\(Probe\.DEADLINE_MS\.cursor, \["hyprctl", "cursorpos"\]\)/);
 });
@@ -483,4 +483,25 @@ test("v0.3.1: manifest bumped, the README says what changed, and install.sh ship
   for (const file of ["Probe.js", "MenuOverlay.qml", "MenuOwner.js"])
     assert.match(install, new RegExp(`install -m 644 "\\$repo_dir/${file.replace(".", "\\.")}"\\s+"\\$home_dir/\\.config/omarchy/plugins/gdeyoung\\.appdock/${file.replace(".", "\\.")}"`),
       `install.sh does not install ${file} into the plugin directory`);
+});
+
+test("the minimize script the widget resolves is one the repository ships (a marketplace install runs no installer)", () => {
+  // `omarchy plugin add` installs the repository itself as the plugin
+  // directory, so the only script path the widget may resolve is one that
+  // exists in the repo. Through v0.3.0 it resolved omarchy-minimize-window.sh,
+  // which only install.sh ever put there — on a marketplace install the
+  // minimize click ran a file that did not exist (bash: exit 127) and the
+  // window never moved.
+  const rel = widgetQml.match(/Qt\.resolvedUrl\("([^"]+)"\)\.toString\(\)\.replace\("file:\/\/", ""\)\s*,\s*\n\s*\[addr\]\)/);
+  assert.ok(rel, "minimizeWindow's Qt.resolvedUrl(...) not found");
+  assert.ok(existsSync(path.join(root, rel[1])), `the repository does not ship ${rel[1]}`);
+  assert.match(readFileSync(path.join(root, rel[1]), "utf8"), /^#!\/usr\/bin\/env bash/);
+  // The manual installer puts the same file at the same relative path inside
+  // the plugin directory (install -D creates bin/).
+  const install = readFileSync(path.join(root, "install.sh"), "utf8");
+  const relEsc = rel[1].replace(/[.]/g, "[.]");
+  assert.match(install, new RegExp(
+    'install -D -m 755 "' + '\\$repo_dir/' + relEsc + '"\\s+"' + '\\$home_dir/\\.config/omarchy/plugins/gdeyoung[.]appdock/' + relEsc + '"'));
+  assert.doesNotMatch(install, /appdock\/omarchy-minimize-window\.sh"/,
+    "install.sh still plants omarchy-minimize-window.sh in the plugin directory, which the widget no longer resolves");
 });

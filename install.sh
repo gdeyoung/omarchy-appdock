@@ -4,7 +4,8 @@
 # Non-destructive: backs up replaced files with .bak timestamps.
 #
 # Documented scope (for marketplace security review):
-#   writes ~/.config/omarchy/plugins/gdeyoung.appdock/   (widget + manifest)
+#   writes ~/.config/omarchy/plugins/gdeyoung.appdock/   (widget + manifest
+#             + bin/appdock-minimize, the script the widget runs)
 #   writes ~/.local/bin/omarchy-{minimize,restore}-window.sh
 #   writes ~/.config/hypr/appdock.lua (+ one require line appended to
 #         hyprland.lua if absent; existing file backed up first)
@@ -36,10 +37,11 @@ install -m 644 "$repo_dir/manifest.json"  "$home_dir/.config/omarchy/plugins/gde
 say "installed: bar widget -> ~/.config/omarchy/plugins/gdeyoung.appdock/"
 
 # --- 2. Scripts --------------------------------------------------------------
-# Installed INTO the plugin directory (shipped beside the widget, invoked via
-# Qt.resolvedUrl — user-owned path, multi-user safe) and mirrored to
-# ~/.local/bin for keybindings and the hypr titlebar buttons.
-install -m 755 "$repo_dir/bin/appdock-minimize" "$home_dir/.config/omarchy/plugins/gdeyoung.appdock/omarchy-minimize-window.sh"
+# Installed INTO the plugin directory at the path the widget resolves —
+# bin/appdock-minimize, the same relative path the repository ships (which is
+# what a marketplace `omarchy plugin add` runs) — and mirrored to ~/.local/bin
+# for keybindings and the hypr titlebar buttons.
+install -D -m 755 "$repo_dir/bin/appdock-minimize" "$home_dir/.config/omarchy/plugins/gdeyoung.appdock/bin/appdock-minimize"
 install -m 755 "$repo_dir/bin/appdock-restore"  "$home_dir/.config/omarchy/plugins/gdeyoung.appdock/omarchy-restore-window.sh"
 mkdir -p "$home_dir/.local/bin"
 install -m 755 "$repo_dir/bin/appdock-minimize" "$home_dir/.local/bin/omarchy-minimize-window.sh"
