@@ -7,6 +7,7 @@ import Quickshell.Hyprland
 import qs.Commons
 import qs.Ui
 import "MenuOwner.js" as MenuOwner
+import "Probe.js" as Probe
 
 // App Dock: a KDE-style task manager living in the bar's left section.
 //
@@ -197,7 +198,10 @@ BarWidget {
 
   property Process cursorProc: Process {
     property var entry: null
-    command: ["hyprctl", "cursorpos"]
+    // Started under Probe.js's deadline: a stalled hyprctl is terminated — with
+    // any descendant — and `running` clears, so the kill-and-restart guard in
+    // openMenuAtCursor re-arms for the next right-click.
+    command: Probe.wrap(Probe.DEADLINE_MS.cursor, ["hyprctl", "cursorpos"])
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
@@ -207,6 +211,7 @@ BarWidget {
         cursorProc.entry = null
       }
     }
+    onExited: function (code, status) { root.noteProbeExit("cursor", code, status) }
   }
 
   function closeMenu() {
@@ -291,10 +296,9 @@ BarWidget {
   function minimizeWindow(toplevel) {
     var addr = root.addressOf(toplevel)
     if (addr === "") return
-    minimizeProcess.command = [
-      "/bin/bash",
+    minimizeProcess.command = Probe.script(Probe.DEADLINE_MS.minimize,
       Qt.resolvedUrl("omarchy-minimize-window.sh").toString().replace("file://", ""),
-      addr]
+      [addr])
     minimizeProcess.running = true
   }
 
@@ -316,8 +320,41 @@ BarWidget {
     if (toplevel && toplevel.wayland) toplevel.wayland.activate()
   }
 
+  // ---- Probe lifecycle (v0.3.1) ------------------------------------------------
+  // Every one-shot Process runs under a hard deadline (Probe.js). Last exit
+  // code per process: 0 = clean, 124/137 = the run hit its deadline. `running`
+  // clears on process death, so the `exeProbe.running` guard and the cursor
+  // kill-and-restart guard re-arm by themselves; a killed exe batch caches
+  // nothing, and its pids are queued again one deadline later (exeRetryTimer).
+  // A minimize click keeps no busy flag: the next click sets a fresh command,
+  // and a run that was still going is replaced when it dies.
+  property int cursorProbeExit: -1
+  property int exeProbeExit: -1
+  property int minimizeProbeExit: -1
+  property int probeFailures: 0      // non-zero exits since load
+  property int probeDeadlines: 0     // of those, runs killed at their deadline
+
+  // 124: timeout's TERM took. 137: its KILL took. 9 + CrashExit (status 1):
+  // timeout SIGKILL'd its own process group, and the engine reports the crash.
+  function noteProbeExit(which: string, code: int, status: int) {
+    if (which === "cursor") root.cursorProbeExit = code
+    else if (which === "exe") root.exeProbeExit = code
+    else root.minimizeProbeExit = code
+    if (code !== 0) root.probeFailures++
+    if (code === 124 || code === 137 || (code === 9 && status === 1))
+      root.probeDeadlines++
+  }
+
+  // The `status` IPC verb reports this under `probe`.
+  function probeStatus() {
+    var out = { failures: root.probeFailures, deadlines: root.probeDeadlines, deadlineMs: Probe.DEADLINE_MS }
+    for (var key in Probe.DEADLINE_MS) out[key + "Exit"] = root[key + "ProbeExit"]
+    return out
+  }
+
   Process {
     id: minimizeProcess
+    onExited: function (code, status) { root.noteProbeExit("minimize", code, status) }
   }
 
   IpcHandler {
@@ -343,7 +380,8 @@ BarWidget {
         iconSourceFn: root.appLibrary && typeof root.appLibrary.iconSource === "function",
         entryCount: (DesktopEntries.applications.values || []).length,
         windows: wins,
-        layout: root.layout
+        layout: root.layout,
+        probe: root.probeStatus()
       })
     }
 
@@ -563,7 +601,14 @@ BarWidget {
     id: exeProbe
 
     stdout: StdioCollector {
-      onStreamFinished: root.finishExeBatch(this.text)
+      waitForEnd: true
+    }
+    onExited: function (code, status) {
+      root.noteProbeExit("exe", code, status)
+      // Resolved here rather than on stream end so the exit code is in hand:
+      // a killed run's output may be cut mid-line, and finishExeBatch caches
+      // nothing from a run that did not exit cleanly.
+      root.finishExeBatch(exeProbe.stdout.text, code === 0)
     }
   }
 
@@ -572,11 +617,21 @@ BarWidget {
     if (!p || p <= 0) return ""
     var v = root.pidCache[p]
     if (v !== undefined) return v
+    // Right after a killed batch: wait for the backoff below, so a helper that
+    // fails at once costs one run per deadline period, not one per tick.
+    if (exeRetryTimer.running) return ""
     if (root.pendingPids[p] === undefined) {
       root.pendingPids[p] = true
       root.flushExeQueue()
     }
     return ""
+  }
+
+  // Started when a batch ends without a clean exit. Its tick re-evaluates the
+  // icons, which queues the pids the killed batch left unresolved again.
+  property Timer exeRetryTimer: Timer {
+    interval: Probe.DEADLINE_MS.exe
+    onTriggered: root.pidCacheRev++
   }
 
   function flushExeQueue() {
@@ -588,11 +643,15 @@ BarWidget {
         script += 'printf "%s\\t%s\\n" "' + pid + '" "$(readlink /proc/' + pid + '/exe 2>/dev/null)"; '
     }
     if (script.length === 0) { root.pendingPids = ({}); return }
-    exeProbe.command = ["bash", "-c", script]
+    exeProbe.command = Probe.wrap(Probe.DEADLINE_MS.exe, ["bash", "-c", script])
     exeProbe.running = true
   }
 
-  function finishExeBatch(text) {
+  // `clean` is the run's exit: after a clean one a pid without a line means
+  // "no exe" (dead pid). After a killed one the output may be cut mid-line, so
+  // nothing from it is cached; exeRetryTimer queues its pids again one
+  // deadline later (the retry).
+  function finishExeBatch(text, clean) {
     var results = {}
     var lines = String(text || "").split("\n")
     for (var i = 0; i < lines.length; i++) {
@@ -605,10 +664,11 @@ BarWidget {
     }
     var merged = Object.assign({}, root.pidCache)
     for (var key in root.pendingPids) {
-      merged[key] = results[key] !== undefined ? results[key] : ""
+      if (clean) merged[key] = results[key] !== undefined ? results[key] : ""
       delete root.pendingPids[key]
     }
     root.pidCache = merged
+    if (!clean) exeRetryTimer.restart()
     root.pidCacheRev++
     if (Object.keys(root.pendingPids).length > 0) Qt.callLater(root.flushExeQueue)
   }

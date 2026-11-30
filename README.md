@@ -100,7 +100,7 @@ Hyprland 0.56 has no native minimize. AppDock implements the community pattern:
 
 | Repo file | Installs to |
 |---|---|
-| `DockWidget.qml` + `manifest.json` | `~/.config/omarchy/plugins/gdeyoung.appdock/` |
+| `DockWidget.qml` + `Probe.js` + `manifest.json` | `~/.config/omarchy/plugins/gdeyoung.appdock/` |
 | `bin/appdock-minimize` | `~/.local/bin/omarchy-minimize-window.sh` |
 | `bin/appdock-restore` | `~/.local/bin/omarchy-restore-window.sh` |
 | `hypr/appdock.lua` | `~/.config/hypr/appdock.lua` |
@@ -122,6 +122,32 @@ omarchy restart shell
 ```
 
 Backups made by the installer (`*.bak.<timestamp>`) can be restored over the live files, or simply deleted.
+
+## Changelog
+
+### v0.3.1
+
+- Every one-shot Process runs under a hard deadline (`Probe.js`, `timeout -k 1`;
+  marketplace review #16029 on a sibling plugin). The plugin's three Processes
+  — the right-click menu's `hyprctl cursorpos` read, the PID→exe batch behind
+  an icon whose class matches no desktop entry, and the minimize script behind
+  a dock click — ran bare, so a helper hung on an IPC socket that was not
+  answering kept its Process `running` forever: the icon fallback's
+  `exeProbe.running` guard then never let the next batch start, and the next
+  right-click or minimize waited on the dead one. A stalled run is TERM'd then
+  KILL'd with its descendants, exits 124 or 137 (or `code 9` with exit status
+  1, the engine's report of the KILL), and `running` clears on process death,
+  so the guards re-arm by themselves. The exe batch is now resolved in
+  `onExited`, with the exit code in hand: a killed run's output may be cut
+  mid-line, so none of it is applied, and its pids are queued again one
+  deadline later (before, a pid the run never reached was cached as "no exe"
+  for the life of the shell). Exit codes and deadline counts are in
+  `omarchy-shell gdeyoung.appdock status` under `probe`. Nothing in the plugin
+  is long-lived: the window list and the sidecar arrive through Quickshell's
+  Hyprland module and a `FileView`, not a process. Deadlines: 2 s for the two
+  reads (5–6 ms measured), 10 s for the minimize click — fire-and-forget, so
+  nothing retries it, and its script ends with a grim thumbnail that scales
+  with the window (0.5 s at 1080p; ~0.6 s for the whole script).
 
 ## License
 

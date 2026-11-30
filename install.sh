@@ -29,6 +29,7 @@ fail() { printf 'ERROR: %s\n' "$*" >&2; errors=$((errors+1)); }
 # --- 1. Bar widget -----------------------------------------------------------
 mkdir -p "$home_dir/.config/omarchy/plugins/gdeyoung.appdock"
 install -m 644 "$repo_dir/DockWidget.qml" "$home_dir/.config/omarchy/plugins/gdeyoung.appdock/DockWidget.qml"
+install -m 644 "$repo_dir/Probe.js"      "$home_dir/.config/omarchy/plugins/gdeyoung.appdock/Probe.js"
 install -m 644 "$repo_dir/manifest.json"  "$home_dir/.config/omarchy/plugins/gdeyoung.appdock/manifest.json"
 say "installed: bar widget -> ~/.config/omarchy/plugins/gdeyoung.appdock/"
 
