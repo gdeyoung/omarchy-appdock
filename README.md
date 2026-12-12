@@ -45,16 +45,16 @@ Install all three and Omarchy behaves like a conventional desktop when you reach
 Install a **pinned release** (recommended — you get an immutable snapshot and can review every file before anything runs):
 
 ```bash
-curl -fsSL https://github.com/gdeyoung/omarchy-appdock/archive/refs/tags/v0.3.1.tar.gz | tar xz -C /tmp
-less /tmp/omarchy-appdock-0.3.1/install.sh   # review before running — it's your machine
-/tmp/omarchy-appdock-0.3.1/install.sh
+curl -fsSL https://github.com/gdeyoung/omarchy-appdock/archive/refs/tags/v0.3.2.tar.gz | tar xz -C /tmp
+less /tmp/omarchy-appdock-0.3.2/install.sh   # review before running — it's your machine
+/tmp/omarchy-appdock-0.3.2/install.sh
 omarchy restart shell
 ```
 
 Or from a pinned tag with git:
 
 ```bash
-git clone --depth 1 --branch v0.3.1 https://github.com/gdeyoung/omarchy-appdock.git
+git clone --depth 1 --branch v0.3.2 https://github.com/gdeyoung/omarchy-appdock.git
 cd omarchy-appdock
 ./install.sh
 omarchy restart shell
@@ -75,6 +75,8 @@ Non-destructive: existing files are backed up with `.bak.<timestamp>` suffixes. 
 
 Runtime state (origin workspaces, window thumbnails) lives only in `$XDG_RUNTIME_DIR/hyprland-minimizer/` — an owner-only directory (`0700`, files `0600`) that systemd wipes at logout. Nothing is written to `/tmp`, and no privileged operation ever trusts shared temp state.
 
+The sidecar is written **atomically**: each file is written to a temporary file in the same directory, flushed, fsynced and then renamed over the target. The minimize script runs under a hard deadline (10 s), so it can be killed at any instant — with an atomic write the file on disk is then always either the previous complete version or the new complete one, never a truncated one, and no other window's record is lost. The recovery state is persisted before the optional thumbnail is taken, so a deadline during the capture costs only the picture.
+
 The minimize/restore scripts pass all data into Python as argv — window titles and addresses are never interpolated into source code — and they never need root. The installer writes only inside `$HOME` (scope documented in its header) and never modifies sudoers or system units.
 
 ## How it works
@@ -84,7 +86,9 @@ Hyprland 0.56 has no native minimize. AppDock implements the community pattern:
 1. **Minimize** = move the window to the hidden `special:minimized` workspace
    (`hl.dsp.window.move({ window = "address:...", workspace = "special:minimized", follow = false })`)
 2. A **sidecar** at `$XDG_RUNTIME_DIR/hyprland-minimizer/state.json` records each
-   window's origin workspace — that's what makes docks per-workspace
+   window's origin workspace — that's what makes docks per-workspace. It is
+   written atomically, as the first thing after the move; the optional
+   `grim` thumbnail is taken after it
 3. **Restore** = move it back with `follow = true`, then focus it
 4. The dock widget watches both the compositor's toplevel list (live windows)
    and the sidecar (origins) — everything updates reactively
@@ -104,7 +108,7 @@ Hyprland 0.56 has no native minimize. AppDock implements the community pattern:
 |---|---|
 | `DockWidget.qml` + `MenuOverlay.qml` + `MenuOwner.js` + `Probe.js` + `manifest.json` | `~/.config/omarchy/plugins/gdeyoung.appdock/` |
 | `bin/appdock-minimize` | `~/.config/omarchy/plugins/gdeyoung.appdock/bin/appdock-minimize` (the path the widget runs — the same relative path the repository ships, so a marketplace install needs no installer) and `~/.local/bin/omarchy-minimize-window.sh` |
-| `bin/appdock-restore` | `~/.local/bin/omarchy-restore-window.sh` |
+| `bin/appdock-restore` | `~/.local/bin/omarchy-restore-window.sh` and `~/.config/omarchy/plugins/gdeyoung.appdock/omarchy-restore-window.sh` |
 | `hypr/appdock.lua` | `~/.config/hypr/appdock.lua` |
 | `docs/build-hyprbars.md` | (reference only) |
 
@@ -126,6 +130,39 @@ omarchy restart shell
 Backups made by the installer (`*.bak.<timestamp>`) can be restored over the live files, or simply deleted.
 
 ## Changelog
+
+### v0.3.2
+
+- The minimize script persists its recovery state **atomically, before the
+  optional thumbnail** (marketplace review #16295). v0.3.1 put a hard
+  deadline on that script, so it can be killed at any instant — and it
+  moved the window to `special:minimized`, took the `grim` thumbnail, and
+  only then rewrote `state.json` and `history.txt` in place (truncate and
+  rewrite). A kill in that window left the window minimized with no origin
+  on record, or cut the sidecar mid-write and took every *other* minimized
+  window's origin with it. Both files are now written to a temporary file in
+  the same directory, flushed and fsynced, then renamed over the target
+  (`os.replace`): at any instant the file on disk is either the previous
+  complete version or the new complete one, never a truncated one. The
+  persist is the first thing after the move succeeds and the thumbnail comes
+  after it, so a deadline that lands during the capture costs only the
+  picture — the entry already names the file, and the restore side removes
+  it only if it exists. `bin/appdock-restore` writes the sidecar back
+  through the same helper.
+- A re-run is safe. If the script is killed between the move and the
+  persist, running it again for the same window finds it already on
+  `special:minimized`, where the compositor no longer knows where it came
+  from: the origin on record is kept, or recorded as unknown when there is
+  none (the dock then shows the window on every workspace) — never
+  `special:minimized` itself, which no dock shows. The window is not moved a
+  second time.
+- A window on a second monitor could not be minimized: `hyprctl` reports a
+  window's monitor as an id (an integer), the script read it as an object,
+  and the run died before the window moved. The monitor is recorded as the
+  id it is.
+- Tests: `node --test tests/` runs the real minimize and restore scripts
+  against a stub `hyprctl`/`grim` and kills them at each instant named above
+  (`tests/sidecar.test.mjs`).
 
 ### v0.3.1
 

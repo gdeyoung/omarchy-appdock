@@ -6,6 +6,13 @@
 # Security posture: runtime state lives ONLY under $XDG_RUNTIME_DIR in an
 # owner-only directory (never /tmp). All data crossing into python is passed
 # as argv — never interpolated into source. Window addresses are validated.
+# The widget runs this script under a deadline, so it can be killed at any
+# instant: the recovery state is therefore written ATOMICALLY (a temporary
+# file in the same directory, flushed and fsynced, renamed over the target)
+# and is persisted as the FIRST thing after the move, before the optional
+# thumbnail — a kill costs either nothing or the picture, never an origin.
+# A re-run is safe too: a window that is already on special:minimized keeps
+# the origin on record instead of having it overwritten.
 set -euo pipefail
 
 sidecar_dir="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is not set; refusing to fall back to shared temp (requires a systemd/wayland session)}/hyprland-minimizer"
@@ -28,13 +35,14 @@ if [[ -z "$address" || "$address" == "null" || "$address" == "None" ]]; then
     exit 1
 fi
 
-# Everything else — client lookup, the move, the thumbnail, and the sidecar
-# write — happens in one python pass. Client info is read BEFORE the move so
-# the origin workspace is the real one, not special:minimized.
+# Everything else — client lookup, the move, the sidecar write, and the
+# thumbnail — happens in one python pass, in that order. Client info is read
+# BEFORE the move so the origin workspace is the real one.
 python3 - "$sidecar_dir" "$address" <<'PYEOF'
-import json, os, subprocess, sys
+import json, os, subprocess, sys, tempfile
 
 sidecar_dir, address = sys.argv[1], sys.argv[2]
+MINIMIZED = "special:minimized"
 
 def hyprctl_json(*args):
     try:
@@ -44,6 +52,30 @@ def hyprctl_json(*args):
         return json.loads(out.stdout or "[]")
     except (subprocess.SubprocessError, ValueError):
         return None
+
+def atomic_write(path, data):
+    """Replace `path` with `data` in one step.
+
+    The bytes go to a temporary file in the target's OWN directory (so the
+    rename stays on one filesystem), are flushed and fsynced, and only then
+    renamed over the target. A kill at any instant leaves either the previous
+    complete file or the new complete file — never a truncated one, so no
+    other window's record can be lost.
+    """
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 clients = hyprctl_json("clients") or []
 client = next((c for c in clients if c.get("address") == address), {})
@@ -56,59 +88,67 @@ if isinstance(mon, dict):
     mon = mon.get("id")
 mon = "" if mon is None or mon == -1 else str(mon)
 
-moved = subprocess.run(
-    ["hyprctl", "dispatch",
-     f'hl.dsp.window.move({{ window = "address:{address}", '
-     f'workspace = "special:minimized", follow = false }})'],
-    capture_output=True, text=True,
-)
-if moved.returncode != 0:
-    print("Failed to minimize window", file=sys.stderr)
-    sys.exit(1)
-
-# Thumbnail (optional — headless/failed captures are tolerated, not fatal).
-thumb = os.path.join(sidecar_dir, "thumb_" + address.replace("x", "") + ".png")
-subprocess.run(["grim", "-w", address, thumb], capture_output=True)
-try:
-    os.chmod(thumb, 0o600)
-except OSError:
-    pass
-
-# Sidecar: state.json (origin per address) + history.txt (MRU order).
 state_file = os.path.join(sidecar_dir, "state.json")
 history_file = os.path.join(sidecar_dir, "history.txt")
+thumb = os.path.join(sidecar_dir, "thumb_" + address.replace("x", "") + ".png")
 
-existing = {}
-if os.path.exists(state_file):
-    try:
-        with open(state_file) as f:
-            existing = json.load(f)
-        if not isinstance(existing, dict):
-            existing = {}
-    except (ValueError, OSError):
-        existing = {}
-
-existing[address] = {"workspace": ws, "monitor": mon, "thumb": thumb}
-fd = os.open(state_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, "w") as f:
-    json.dump(existing, f)
 try:
-    os.chmod(state_file, 0o600)  # tighten files created by older versions
-except OSError:
-    pass
+    with open(state_file) as f:
+        state = json.load(f)
+    if not isinstance(state, dict):
+        state = {}
+except (ValueError, OSError):
+    state = {}
+previous = state.get(address)
+previous = previous if isinstance(previous, dict) else {}
 
-lines = []
-if os.path.exists(history_file):
+if ws == MINIMIZED:
+    # Already minimized: this is a re-run (the previous one was killed
+    # between its move and its persist, or the window was minimized twice).
+    # The compositor no longer knows where the window came from, so keep
+    # the origin on record — never overwrite it with special:minimized,
+    # which no dock shows. With nothing on record the origin is unknown:
+    # the dock then shows the window on every workspace.
+    origin = str(previous.get("workspace") or "")
+    mon = str(previous.get("monitor") or "")
+    if origin == MINIMIZED:
+        origin, mon = "", ""
+else:
+    moved = subprocess.run(
+        ["hyprctl", "dispatch",
+         f'hl.dsp.window.move({{ window = "address:{address}", '
+         f'workspace = "{MINIMIZED}", follow = false }})'],
+        capture_output=True, text=True,
+    )
+    if moved.returncode != 0:
+        print("Failed to minimize window", file=sys.stderr)
+        sys.exit(1)
+    origin = ws
+
+# Sidecar, persisted first and atomically: state.json (origin per address)
+# then history.txt (MRU order). Every other window's entry is carried over.
+entry = dict(previous)
+entry.update({"workspace": origin, "monitor": mon, "thumb": thumb})
+state[address] = entry
+atomic_write(state_file, (json.dumps(state) + "\n").encode("utf-8"))
+
+try:
     with open(history_file) as f:
         lines = [l.strip() for l in f if l.strip()]
+except OSError:
+    lines = []
 lines = [l for l in lines if l != address]
 lines.insert(0, address)
-fd = os.open(history_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, "w") as f:
-    f.write("".join(l + "\n" for l in lines))
+atomic_write(history_file, "".join(l + "\n" for l in lines).encode("utf-8"))
+
+# Thumbnail (optional — headless, missing or failed captures are tolerated,
+# not fatal). It comes AFTER the state is safe, so a deadline that lands
+# here costs only the picture: the entry already names the file, and the
+# restore side removes it only if it exists.
 try:
-    os.chmod(history_file, 0o600)  # tighten files created by older versions
-except OSError:
+    subprocess.run(["grim", "-w", address, thumb], capture_output=True, timeout=5)
+    os.chmod(thumb, 0o600)
+except (OSError, subprocess.SubprocessError):
     pass
 
 print(f"Minimized: {title} ({address})")

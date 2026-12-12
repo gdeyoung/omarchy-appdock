@@ -471,10 +471,10 @@ test("the status IPC verb carries the probe block", () => {
   assert.match(widgetQml, /target: "gdeyoung\.appdock"/);
 });
 
-test("v0.3.1: manifest bumped, the README says what changed, and install.sh ships Probe.js", () => {
-  assert.equal(JSON.parse(readFileSync(path.join(root, "manifest.json"), "utf8")).version, "0.3.1");
+test("the manifest is at the current release, the README says what changed, and install.sh ships Probe.js", () => {
+  assert.equal(JSON.parse(readFileSync(path.join(root, "manifest.json"), "utf8")).version, "0.3.2");
   const readme = readFileSync(path.join(root, "README.md"), "utf8");
-  assert.match(readme, /v0\.3\.1/);
+  assert.match(readme, /v0\.3\.2/);
   assert.match(readme, /deadline/);
   // Every file DockWidget.qml pulls in beside itself has to reach the plugin
   // directory through the manual installer too, or the widget cannot load

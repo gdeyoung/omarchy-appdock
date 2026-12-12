@@ -23,7 +23,10 @@
 //
 // Deadlines are per process and sit at least 5x above the runtime measured on
 // the reference machine (hyprctl cursorpos ~5 ms, the readlink batch ~5 ms,
-// the minimize script ~0.6 s — half of it the grim thumbnail).
+// the minimize script ~0.6 s — half of it the grim thumbnail). The minimize
+// script persists its recovery state before it takes that thumbnail, so a
+// run killed at its deadline costs either nothing or the picture — never a
+// window's origin (v0.3.2, marketplace review #16295).
 
 var TIMEOUT = "/usr/bin/timeout"
 var KILL_AFTER_S = 1

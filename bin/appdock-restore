@@ -4,13 +4,16 @@
 # its sidecar entry (state, history line, thumbnail).
 #
 # Security posture: reads state ONLY from $XDG_RUNTIME_DIR (owner-only dir,
-# never /tmp). All data crossing into python is passed as argv.
+# never /tmp). All data crossing into python is passed as argv. What it
+# writes back — the other windows' entries — goes through the same atomic
+# write as appdock-minimize: a kill can leave the previous complete file or
+# the new one, never a truncated one.
 set -euo pipefail
 
 sidecar_dir="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is not set; refusing to fall back to shared temp (requires a systemd/wayland session)}/hyprland-minimizer"
 
 python3 - "$sidecar_dir" <<'PYEOF'
-import json, os, subprocess, sys
+import json, os, subprocess, sys, tempfile
 
 sidecar_dir = sys.argv[1]
 state_file = os.path.join(sidecar_dir, "state.json")
@@ -24,6 +27,28 @@ def hyprctl_json(*args):
         return json.loads(out.stdout or "null")
     except (subprocess.SubprocessError, ValueError):
         return None
+
+def atomic_write(path, data):
+    """Replace `path` with `data` in one step (same helper as appdock-minimize).
+
+    The bytes go to a temporary file in the target's OWN directory, are
+    flushed and fsynced, and only then renamed over the target: a kill at
+    any instant leaves either the previous complete file or the new one.
+    """
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 def fail(msg):
     print(msg, file=sys.stderr)
@@ -67,13 +92,13 @@ subprocess.run(
 )
 
 # Clean the sidecar: capture the thumb path BEFORE popping the entry, or it
-# is unreachable and the thumbnail leaks.
+# is unreachable and the thumbnail leaks. The picture is optional — a run
+# that was killed during its capture leaves no file — so it is removed only
+# if it exists.
 thumb = str(entry.get("thumb") or "")
 state.pop(address, None)
 if state:
-    fd = os.open(state_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(state, f)
+    atomic_write(state_file, (json.dumps(state) + "\n").encode("utf-8"))
 else:
     try:
         os.remove(state_file)
@@ -82,9 +107,7 @@ else:
 
 lines = [l for l in lines if l != address]
 if lines:
-    fd = os.open(history_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write("".join(l + "\n" for l in lines))
+    atomic_write(history_file, "".join(l + "\n" for l in lines).encode("utf-8"))
 else:
     try:
         os.remove(history_file)

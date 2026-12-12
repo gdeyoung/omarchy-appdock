@@ -139,6 +139,8 @@ json.dump(clients, open(path, "w"))
 
 const ADDRESS = "0xabc123";
 const OTHER = "0xfeed01";          // somebody else's minimized window
+// the thumbnail's name is deterministic: the address without its x
+const THUMB_NAME = `thumb_${ADDRESS.replace("x", "")}.png`;
 const SEED_STATE = `{\n  "${OTHER}": {\n    "workspace": "3",\n    "monitor": "0",\n    "thumb": "/run/user/1000/hyprland-minimizer/thumb_feed01.png"\n  }\n}\n`;
 const SEED_HISTORY = `${OTHER}\n`;
 
@@ -222,4 +224,191 @@ test("a window on a second monitor still minimizes: hyprctl reports the monitor 
   // it as an object raised AttributeError and killed the run before the
   // window was moved.
   assert.equal(entry.monitor, "1", `monitor recorded as ${JSON.stringify(entry.monitor)}`);
+});
+
+// --- a clean run ----------------------------------------------------------------
+
+test("a clean minimize persists the origin first and captures the thumbnail after", (t) => {
+  const s = scenario({ clients: [windowOn("3")] });
+  t.after(() => s.cleanup());
+  const r = runScript(minimizeScript, [ADDRESS], s.env);
+  assert.equal(r.status, 0, `exit ${r.status} signal ${r.signal}: ${r.stderr}`);
+  assert.match(r.stdout, /Minimized: Terminal \(0xabc123\)/);
+
+  const state = s.state();
+  assert.equal(state[ADDRESS].workspace, "3");
+  assert.equal(state[ADDRESS].monitor, "0");
+  assert.match(state[ADDRESS].thumb, new RegExp(`hyprland-minimizer/${THUMB_NAME}$`));
+  assert.equal(state[OTHER].workspace, "3", "the other window's entry was damaged");
+  assert.deepEqual(s.history(), [ADDRESS, OTHER]);
+
+  // The picture is taken AFTER the state is safe: the stub grim snapshots
+  // the sidecar as it finds it.
+  const atCapture = s.capture();
+  assert.ok(atCapture, "grim never ran");
+  assert.equal(atCapture[ADDRESS]?.workspace, "3", "the thumbnail was captured before the state was persisted");
+
+  assert.equal(existsSync(state[ADDRESS].thumb), true, "no thumbnail");
+  for (const file of ["state.json", "history.txt", THUMB_NAME])
+    assert.equal(statSync(path.join(s.sidecar, file)).mode & 0o777, 0o600, `${file} is not owner-only`);
+  // a clean run leaves nothing behind
+  assert.deepEqual(s.sidecarFiles(), ["history.txt", "state.json", THUMB_NAME].sort());
+});
+
+// --- killed between the move and the persist ------------------------------------
+
+test("a kill between the move and the persist leaves the sidecar exactly as it was", (t) => {
+  const s = scenario({ clients: [windowOn("3")], env: { APPDOCK_TEST_KILL: "after-move" } });
+  t.after(() => s.cleanup());
+  const r = runScript(minimizeScript, [ADDRESS], s.env);
+  assert.notEqual(r.status, 0, "the run was supposed to be killed");
+  // The window moved — the stub compositor applied it — but nothing was
+  // written: both files are byte-for-byte what they were.
+  assert.equal(s.clients()[0].workspace.name, "special:minimized");
+  assert.equal(s.rawState(), SEED_STATE, "state.json was changed by a run that never persisted");
+  assert.equal(s.rawHistory(), SEED_HISTORY, "history.txt was changed by a run that never persisted");
+});
+
+test("a re-run after that kill records no origin — never special:minimized — and keeps the other window", (t) => {
+  const s = scenario({ clients: [windowOn("3")], env: { APPDOCK_TEST_KILL: "after-move" } });
+  t.after(() => s.cleanup());
+  assert.notEqual(runScript(minimizeScript, [ADDRESS], s.env).status, 0);
+
+  // The second run finds the window already on special:minimized. The real
+  // origin is gone with the killed run, so it is recorded as unknown — the
+  // dock then shows the window on every workspace and restore falls back to
+  // the active one. Saving special:minimized would hide it from every dock.
+  const r = runScript(minimizeScript, [ADDRESS], { ...s.env, APPDOCK_TEST_KILL: "" });
+  assert.equal(r.status, 0, `exit ${r.status} signal ${r.signal}: ${r.stderr}`);
+  const state = s.state();
+  assert.ok(state[ADDRESS], "no entry for the re-run window");
+  assert.equal(state[ADDRESS].workspace, "", `origin recorded as ${JSON.stringify(state[ADDRESS].workspace)}`);
+  assert.equal(state[OTHER].workspace, "3", "the other window's entry was damaged");
+  assert.deepEqual(s.history(), [ADDRESS, OTHER]);
+});
+
+test("a re-run for a window that is already minimized keeps the origin on record", (t) => {
+  // The window was minimized before (its origin is in the sidecar) and the
+  // run is repeated — the dock icon clicked twice, or a keybind pressed
+  // while the first run was still in its thumbnail.
+  const seeded = JSON.stringify({
+    [ADDRESS]: { workspace: "4", monitor: "1", thumb: `/run/user/1000/hyprland-minimizer/${THUMB_NAME}` },
+    [OTHER]: { workspace: "3", monitor: "0", thumb: "/run/user/1000/hyprland-minimizer/thumb_feed01.png" },
+  }, null, 2) + "\n";
+  const s = scenario({ clients: [windowOn("special:minimized")], state: seeded, history: `${OTHER}\n${ADDRESS}\n` });
+  t.after(() => s.cleanup());
+  const r = runScript(minimizeScript, [ADDRESS], s.env);
+  assert.equal(r.status, 0, `exit ${r.status} signal ${r.signal}: ${r.stderr}`);
+  assert.equal(s.state()[ADDRESS].workspace, "4", "the origin on record was overwritten");
+  assert.equal(s.state()[ADDRESS].monitor, "1");
+  assert.equal(s.state()[OTHER].workspace, "3");
+  // the window is not moved again, but it is the most recent one
+  assert.equal(s.calls().filter((c) => c.startsWith("dispatch")).length, 0, s.calls().join("\n"));
+  assert.deepEqual(s.history(), [ADDRESS, OTHER]);
+});
+
+// --- the kill lands in the write ------------------------------------------------
+
+test("a kill during the thumbnail costs only the thumbnail", (t) => {
+  const s = scenario({ clients: [windowOn("3")], env: { APPDOCK_TEST_KILL: "during-grim" } });
+  t.after(() => s.cleanup());
+  const r = runScript(minimizeScript, [ADDRESS], s.env);
+  assert.notEqual(r.status, 0, "the run was supposed to be killed");
+  const state = s.state();
+  assert.equal(state[ADDRESS].workspace, "3", "the origin was not persisted before the capture");
+  assert.equal(state[OTHER].workspace, "3", "the other window's entry was damaged");
+  assert.deepEqual(s.history(), [ADDRESS, OTHER]);
+  assert.equal(existsSync(state[ADDRESS].thumb), false, "the picture should have been lost with the run");
+});
+
+test("the restore side tolerates a missing thumbnail", (t) => {
+  const s = scenario({ clients: [windowOn("3")], env: { APPDOCK_TEST_KILL: "during-grim" } });
+  t.after(() => s.cleanup());
+  assert.notEqual(runScript(minimizeScript, [ADDRESS], s.env).status, 0);
+  assert.equal(existsSync(s.state()[ADDRESS].thumb), false, "the picture should be missing");
+
+  const r = runScript(restoreScript, [], s.env);
+  assert.equal(r.status, 0, `exit ${r.status} signal ${r.signal}: ${r.stderr}`);
+  assert.match(r.stdout, /Restored: 0xabc123 -> workspace 3/);
+  assert.ok(s.calls().some((c) => c.includes('workspace = "3"')), s.calls().join("\n"));
+  // only the restored window's entry is gone
+  assert.deepEqual(Object.keys(s.state()), [OTHER]);
+  assert.deepEqual(s.history(), [OTHER]);
+});
+
+test("a kill on the rename of state.json leaves the previous complete file", (t) => {
+  const s = scenario({
+    clients: [windowOn("3")],
+    env: { APPDOCK_TEST_KILL: "replace-before", APPDOCK_TEST_REPLACE_TARGET: "state.json" },
+  });
+  t.after(() => s.cleanup());
+  const r = runScript(minimizeScript, [ADDRESS], s.env);
+  assert.notEqual(r.status, 0, "the run was supposed to be killed");
+  assert.equal(s.rawState(), SEED_STATE, "state.json was damaged");
+  assert.equal(s.rawHistory(), SEED_HISTORY, "history.txt was damaged");
+  // A temp file may be left behind, but nothing shadows the real files.
+  for (const f of s.sidecarFiles())
+    if (f !== "state.json" && f !== "history.txt")
+      assert.match(f, /\.tmp$/, `unexpected file in the sidecar: ${f}`);
+});
+
+test("a kill on the rename of history.txt leaves state.json new and history.txt old — both complete", (t) => {
+  const s = scenario({
+    clients: [windowOn("3")],
+    env: { APPDOCK_TEST_KILL: "replace-before", APPDOCK_TEST_REPLACE_TARGET: "history.txt" },
+  });
+  t.after(() => s.cleanup());
+  const r = runScript(minimizeScript, [ADDRESS], s.env);
+  assert.notEqual(r.status, 0, "the run was supposed to be killed");
+  assert.equal(s.state()[ADDRESS].workspace, "3", "state.json should carry the new entry");
+  assert.equal(s.state()[OTHER].workspace, "3");
+  assert.equal(s.rawHistory(), SEED_HISTORY, "history.txt should be the previous complete file");
+});
+
+test("a kill right after the rename of state.json leaves the new complete file", (t) => {
+  const s = scenario({
+    clients: [windowOn("3")],
+    env: { APPDOCK_TEST_KILL: "replace-after", APPDOCK_TEST_REPLACE_TARGET: "state.json" },
+  });
+  t.after(() => s.cleanup());
+  const r = runScript(minimizeScript, [ADDRESS], s.env);
+  assert.notEqual(r.status, 0, "the run was supposed to be killed");
+  assert.equal(s.state()[ADDRESS].workspace, "3");
+  assert.equal(s.state()[OTHER].workspace, "3");
+  assert.equal(s.rawHistory(), SEED_HISTORY);
+});
+
+// --- the shape of the write -----------------------------------------------------
+
+test("both scripts write state.json and history.txt through one atomic helper, never with O_TRUNC", () => {
+  for (const script of [minimizeScript, restoreScript]) {
+    const src = readFileSync(script, "utf8");
+    const what = path.basename(script);
+    assert.match(src, /def atomic_write\(path, data\):/, `${what}: no atomic_write(path, data) helper`);
+    assert.match(src, /tempfile\.mkstemp\(dir=os\.path\.dirname\(path\)/, `${what}: the temp file is not created in the target's directory`);
+    assert.match(src, /os\.fsync\(/, `${what}: the temp file is not fsynced`);
+    assert.match(src, /os\.replace\(tmp, path\)/, `${what}: the temp file is not renamed over the target`);
+    assert.doesNotMatch(src, /O_TRUNC/, `${what}: an in-place rewrite can truncate the sidecar mid-write`);
+    assert.match(src, /atomic_write\(state_file,/, `${what}: state.json is not written through the helper`);
+    assert.match(src, /atomic_write\(history_file,/, `${what}: history.txt is not written through the helper`);
+  }
+});
+
+test("the recovery state is persisted before the thumbnail is captured", () => {
+  const src = readFileSync(minimizeScript, "utf8");
+  const persist = src.indexOf("atomic_write(state_file,");
+  const capture = src.indexOf('["grim"');
+  assert.ok(persist > 0, "state.json is not persisted through the helper");
+  assert.ok(capture > 0, "the grim call was not found");
+  assert.ok(persist < capture, "the thumbnail is captured before the state is persisted");
+});
+
+// --- the release ----------------------------------------------------------------
+
+test("v0.3.2: the manifest is bumped and the README names the marketplace review", () => {
+  assert.equal(JSON.parse(readFileSync(path.join(root, "manifest.json"), "utf8")).version, "0.3.2");
+  const readme = readFileSync(path.join(root, "README.md"), "utf8");
+  assert.match(readme, /### v0\.3\.2/);
+  assert.match(readme, /#16295/);
+  assert.match(readme, /atomic/i);
 });
