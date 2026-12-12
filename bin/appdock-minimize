@@ -49,7 +49,12 @@ clients = hyprctl_json("clients") or []
 client = next((c for c in clients if c.get("address") == address), {})
 title = str(client.get("title") or "untitled")
 ws = str((client.get("workspace") or {}).get("name") or "")
-mon = str((client.get("monitor") or {}).get("name") or "")
+# hyprctl reports a window's monitor as an id (an integer), not an object;
+# an object form is tolerated, a missing one (-1 / null) is recorded as "".
+mon = client.get("monitor")
+if isinstance(mon, dict):
+    mon = mon.get("id")
+mon = "" if mon is None or mon == -1 else str(mon)
 
 moved = subprocess.run(
     ["hyprctl", "dispatch",
